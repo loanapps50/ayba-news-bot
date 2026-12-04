@@ -165,6 +165,29 @@ const FUN_POLL_FALLBACKS = [
   },
 ];
 
+const PREFERRED_BD_SOURCES = [
+  "প্রথম আলো",
+  "Prothom Alo",
+  "Jugantor",
+  "যুগান্তর",
+  "Kaler Kantho",
+  "কালের কণ্ঠ",
+  "The Daily Ittefaq",
+  "ইত্তেফাক",
+  "Samakal",
+  "সমকাল",
+  "bdnews24",
+  "Jago News",
+  "জাগো নিউজ",
+  "Dhaka Post",
+  "ঢাকা পোস্ট",
+  "Somoy News",
+  "সময় টিভি",
+  "Channel i",
+  "BBC",
+  "Bangladesh Sangbad Sangstha",
+];
+
 const BLOCKED_SOURCES = new Set([
   "Facebook",
   "YouTube",
@@ -172,6 +195,8 @@ const BLOCKED_SOURCES = new Set([
   "TikTok",
   "X",
   "Twitter",
+  "Dailyhunt",
+  "MSN",
 ]);
 
 function sha256(text) {
@@ -320,7 +345,20 @@ async function fetchRssItems(feedUrls) {
 
   const seen = new Set();
   const unique = [];
-  for (const item of allItems.sort((a, b) => b.pubMs - a.pubMs)) {
+  for (const item of allItems.sort((a, b) => {
+    const aPref = PREFERRED_BD_SOURCES.some((s) =>
+      a.sourceName.toLowerCase().includes(s.toLowerCase())
+    )
+      ? 1
+      : 0;
+    const bPref = PREFERRED_BD_SOURCES.some((s) =>
+      b.sourceName.toLowerCase().includes(s.toLowerCase())
+    )
+      ? 1
+      : 0;
+    if (aPref !== bPref) return bPref - aPref;
+    return b.pubMs - a.pubMs;
+  })) {
     if (!seen.has(item.sourceHash)) {
       seen.add(item.sourceHash);
       unique.push(item);
@@ -368,32 +406,32 @@ async function fetchFreeTopicPhoto(queries) {
   }
 }
 
+const CURATED_ISLAMIC_QUOTES = [
+  { text: "নিশ্চয়ই কষ্টের সাথেই রয়েছে স্বস্তি।", ref: "সূরা আল-ইনশিরাহ (৯৪:৬)" },
+  { text: "তোমরা আমাকে স্মরণ করো, আমিও তোমাদের স্মরণ করব। আর আমার কৃতজ্ঞতা প্রকাশ করো।", ref: "সূরা আল-বাকারা (২:১৫২)" },
+  { text: "আল্লাহ কোনো ব্যক্তিকে তার সাধ্যের অতিরিক্ত দায়িত্ব চাপিয়ে দেন না।", ref: "সূরা আল-বাকারা (২:২৮৬)" },
+  { text: "হে আমার রব, আমার জ্ঞান বৃদ্ধি করে দিন।", ref: "সূরা ত্বা-হা (২০:১১৪)" },
+  { text: "নিশ্চয়ই আল্লাহ ধৈর্যশীলদের সাথে আছেন।", ref: "সূরা আল-বাকারা (২:১৫৩)" },
+  { text: "তোমরা আল্লাহর রহমত থেকে নিরাশ হয়ো না। নিশ্চয়ই আল্লাহ সব গুনাহ ক্ষমা করেন।", ref: "সূরা আয-যুমার (৩৯:৫৩)" },
+  { text: "যে ব্যক্তি আল্লাহর ওপর ভরসা করে, তার জন্য আল্লাহই যথেষ্ট।", ref: "সূরা আত-তালাক (৬৫:৩)" },
+  { text: "নিশ্চয়ই সালাত মানুষকে অশ্লীল ও মন্দ কাজ থেকে বিরত রাখে।", ref: "সূরা আল-আনকাবুত (২৯:৪৫)" },
+  { text: "মুমিনরা তো পরস্পর ভাই-ভাই; অতএব তোমরা তোমাদের ভাইদের মধ্যে মীমাংসা করে দাও।", ref: "সূরা আল-হুজুরাত (৪৯:১০)" },
+  { text: "তোমাদের মধ্যে সর্বোত্তম সেই ব্যক্তি, যার চরিত্র সবচেয়ে সুন্দর।", ref: "সহীহ বুখারী" },
+  { text: "তোমার ভাইয়ের সাথে হাসিমুখে কথা বলাও একটি সদকা।", ref: "সহীহ তিরমিযী" },
+  { text: "যে মানুষের প্রতি দয়া করে না, আল্লাহও তার প্রতি দয়া করেন না।", ref: "সহীহ বুখারী ও মুসলিম" },
+  { text: "উত্তম কথা বলাও একটি সদকা (দান)।", ref: "সহীহ বুখারী" },
+  { text: "রাগ করো না, রাগ সংবরণ করো—এতেই রয়েছে প্রকৃত শক্তি।", ref: "সহীহ বুখারী" },
+  { text: "পবিত্রতা ঈমানের অর্ধেক।", ref: "সহীহ মুসলিম" },
+  { text: "দুনিয়াতে এমনভাবে থাকো যেন তুমি একজন মুসাফির বা পথিক।", ref: "সহীহ বুখারী" },
+];
+
 async function fetchShortBanglaAyah() {
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const ayahNum = Math.floor(Math.random() * 6236) + 1;
-    try {
-      const res = await fetch(
-        `https://api.alquran.cloud/v1/ayah/${ayahNum}/bn.bengali`,
-        { headers: { "User-Agent": "AybaNewsBot/1.0" } }
-      );
-      if (!res.ok) continue;
-      const json = await res.json();
-      const text = String(json?.data?.text || "").trim();
-      const surahName = json?.data?.surah?.englishName || "Al-Quran";
-      const surahNum = json?.data?.surah?.number;
-      const numInSurah = json?.data?.numberInSurah;
-      if (text.length >= 45 && text.length <= 200) {
-        return {
-          text,
-          reference: `সূরা ${surahName} (${surahNum}:${numInSurah})`,
-          sourceHash: sha256(`quran_${surahNum}:${numInSurah}`),
-        };
-      }
-    } catch {
-      // retry next random ayah
-    }
-  }
-  return null;
+  const shuffled = [...CURATED_ISLAMIC_QUOTES].sort(() => Math.random() - 0.5);
+  return {
+    text: shuffled[0].text,
+    reference: shuffled[0].ref,
+    sourceHash: sha256(`islamic_${shuffled[0].ref}_${shuffled[0].text}`),
+  };
 }
 
 async function prepareHealthContent(bot, supabase) {
@@ -569,12 +607,12 @@ async function prepareNewsContent(bot, supabase) {
   }
 
   const aiSummary = await callLlmText(
-    `আপনি "${bot.brandName}" পেজের সম্পাদক। নিচের বাংলা সংবাদের শিরোনাম ও তথ্য পড়ে সোশ্যাল মিডিয়ার জন্য ২ থেকে ৩ লাইনের একটি সহজ, নির্ভুল ও আকর্ষণীয় বাংলা পোস্ট লিখুন। নতুন কোনো তথ্য বানাবেন না। শুধু বাংলায় লিখুন, কোনো হ্যাশট্যাগ বা ভূমিকা দেবেন না।
+    `আপনি "${bot.brandName}" পেজের সম্পাদক। নিচের বাংলা সংবাদের শিরোনাম ও তথ্য পড়ে সাধারণ মানুষের জন্য একদম সহজ ও প্রাঞ্জল বাংলায় ২ লাইনের একটি ছোট পোস্ট লিখুন। কঠিন টেকনিক্যাল বা জটিল শব্দ ব্যবহার করবেন না; নতুন কোনো তথ্য বানাবেন না। শুধু মূল লেখাটি দিন, কোনো হ্যাশট্যাগ বা ভূমিকা নয়।
 
 মূল শিরোনাম: ${target.headline}
 অন্যান্য সূত্রের শিরোনাম: ${target.related.join(" | ") || "নেই"}
 সংবাদ মাধ্যম: ${target.sourceName}`,
-    220
+    180
   );
 
   let caption;
