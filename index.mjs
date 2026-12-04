@@ -86,6 +86,7 @@ const BOT_PROFILES = [
     brandName: "খেলার দুনিয়া",
     badgeText: "খেলার খবর",
     themeIndex: 1,
+    photoQueries: ["cricket stadium match", "football soccer stadium ball", "sports stadium"],
     feeds: [gnSearch("ক্রিকেট OR ফুটবল OR খেলা when:2d")],
   },
   {
@@ -103,6 +104,7 @@ const BOT_PROFILES = [
     brandName: "টেক বাংলা",
     badgeText: "টেক আপডেট",
     themeIndex: 3,
+    photoQueries: ["laptop technology coding", "smartphone circuit board", "modern computer tech"],
     feeds: [gnSearch("প্রযুক্তি OR এআই OR স্মার্টফোন OR টেক when:3d")],
   },
   {
@@ -112,6 +114,7 @@ const BOT_PROFILES = [
     brandName: "ইসলামিক বার্তা",
     badgeText: "কুরআনের বাণী",
     themeIndex: 1,
+    photoQueries: ["mosque architecture islam", "islamic mosque dome", "quran mosque light"],
   },
   {
     key: "binodon_barta",
@@ -120,6 +123,7 @@ const BOT_PROFILES = [
     brandName: "বিনোদন বার্তা",
     badgeText: "বিনোদন",
     themeIndex: 4,
+    photoQueries: ["cinema film camera stage", "concert music stage lights", "movie theater"],
     feeds: [gnSearch("বিনোদন OR সিনেমা OR নাটক OR সংগীত when:3d")],
   },
   {
@@ -129,6 +133,7 @@ const BOT_PROFILES = [
     brandName: "ব্যবসা ও বাজার",
     badgeText: "অর্থনীতি",
     themeIndex: 2,
+    photoQueries: ["stock market finance chart", "city business skyscrapers", "money currency bank"],
     feeds: [gnSearch("অর্থনীতি OR ব্যবসা OR শেয়ার বাজার OR ব্যাংক when:3d")],
   },
 ];
@@ -297,7 +302,9 @@ async function fetchRssItems(feedUrls) {
   return unique;
 }
 
-async function fetchFreeHealthPhoto(query) {
+async function fetchFreeTopicPhoto(queries) {
+  const list = Array.isArray(queries) ? queries : [queries];
+  const query = list[Math.floor(Math.random() * list.length)];
   try {
     const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(
       query
@@ -319,8 +326,11 @@ async function fetchFreeHealthPhoto(query) {
     const contentType = imgRes.headers.get("content-type") || "image/jpeg";
     if (!contentType.startsWith("image/")) return null;
     const arrayBuf = await imgRes.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    const dataUri = `data:${contentType};base64,${buffer.toString("base64")}`;
     return {
-      buffer: Buffer.from(arrayBuf),
+      buffer,
+      dataUri,
       contentType,
       ext: contentType.includes("png") ? "png" : "jpg",
       sourceUrl: pick.url,
@@ -384,7 +394,7 @@ async function prepareHealthContent(bot, supabase) {
   );
 
   const caption = `${aiTip || chosenTopic.fallbackTip}\n\n🥗 স্বাস্থ্য সচেতনতা — ${bot.brandName}`;
-  const photo = await fetchFreeHealthPhoto(chosenTopic.en);
+  const photo = await fetchFreeTopicPhoto(chosenTopic.en);
 
   let buffer;
   let contentType = "image/png";
@@ -433,6 +443,9 @@ async function prepareIslamicContent(bot, supabase) {
   }
 
   const caption = `🕌 ${ayah.text}\n\n📖 ${ayah.reference}`;
+  const bgPhoto = bot.photoQueries
+    ? await fetchFreeTopicPhoto(bot.photoQueries)
+    : null;
   const buffer = await renderPhotocardPng({
     headline: ayah.text,
     sourceName: ayah.reference,
@@ -440,6 +453,7 @@ async function prepareIslamicContent(bot, supabase) {
     brandName: bot.brandName,
     badgeText: bot.badgeText,
     themeIndex: bot.themeIndex,
+    backgroundImageUrl: bgPhoto?.dataUri || null,
   });
 
   return {
@@ -493,6 +507,10 @@ async function prepareNewsContent(bot, supabase) {
     caption = parts.join("\n");
   }
 
+  const bgPhoto = bot.photoQueries
+    ? await fetchFreeTopicPhoto(bot.photoQueries)
+    : null;
+
   const buffer = await renderPhotocardPng({
     headline: target.headline,
     sourceName: target.sourceName,
@@ -500,6 +518,7 @@ async function prepareNewsContent(bot, supabase) {
     brandName: bot.brandName,
     badgeText: bot.badgeText,
     themeIndex: bot.themeIndex,
+    backgroundImageUrl: bgPhoto?.dataUri || null,
   });
 
   return {
