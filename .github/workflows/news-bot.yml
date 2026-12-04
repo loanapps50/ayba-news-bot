@@ -28,10 +28,8 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Install Playwright Chromium & Bengali fonts
-        run: |
-          npx playwright install --with-deps chromium
-          sudo apt-get install -y -qq fonts-noto-core fonts-beng || true
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
 
       - name: Run News Bot (Cleanup 24h+ & Post Latest News)
         env:
