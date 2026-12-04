@@ -1,0 +1,16 @@
+{
+  "name": "ayba-news-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Automated Bangla News Bot with Photocard generation and 24h auto-expire",
+  "scripts": {
+    "start": "node index.mjs",
+    "dry-run": "node index.mjs --dry-run"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "fast-xml-parser": "^4.5.1",
+    "playwright": "^1.50.1"
+  }
+}
