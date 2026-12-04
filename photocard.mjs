@@ -33,6 +33,13 @@ const THEMES = [
     pillBg: "rgba(56, 189, 248, 0.18)",
     pillBorder: "rgba(56, 189, 248, 0.5)",
   },
+  {
+    bg: "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #701a75 100%)",
+    accent: "#e879f9",
+    badgeText: "#ffffff",
+    pillBg: "rgba(232, 121, 249, 0.18)",
+    pillBorder: "rgba(232, 121, 249, 0.5)",
+  },
 ];
 
 function escapeHtml(str) {
@@ -65,9 +72,14 @@ export async function renderPhotocardPng({
   sourceName,
   pubDate,
   brandName = "AYBA NEWS",
+  badgeText = "তাজা খবর",
+  themeIndex = null,
   backgroundImageUrl = null,
 }) {
-  const theme = THEMES[Math.floor(Math.random() * THEMES.length)];
+  const theme =
+    themeIndex !== null && THEMES[themeIndex]
+      ? THEMES[themeIndex]
+      : THEMES[Math.floor(Math.random() * THEMES.length)];
   const formattedDate = formatBanglaDateTime(pubDate);
 
   // Adjust font size dynamically based on headline length
@@ -213,7 +225,7 @@ export async function renderPhotocardPng({
   <div class="glow-bottom"></div>
 
   <div class="header">
-    <div class="badge"><span class="dot"></span>তাজা খবর</div>
+    <div class="badge"><span class="dot"></span>${escapeHtml(badgeText)}</div>
     <div class="brand">${escapeHtml(brandName)}</div>
   </div>
 

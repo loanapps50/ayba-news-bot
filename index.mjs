@@ -1,10 +1,11 @@
 /**
- * Automated Bangla News Bot
+ * Automated Multi-Bot Bangla News Poster
  * - Cleans up expired bot news posts (older than 24h) + storage images
- * - Fetches latest Bangla news from Google News RSS (BD + India)
+ * - Rotates across 5 themed bot accounts (News, Sports, Tech, Entertainment, Business)
+ * - Fetches latest Bangla news from Google News RSS per category
  * - Deduplicates against news_bot_posts
- * - Generates a clean Bangla caption (free rule-based or optional free-tier Gemini/DeepSeek)
- * - Renders a 1080x1080 Bangla Photocard PNG
+ * - Generates a clean Bangla caption (DeepSeek/Gemini or free template fallback)
+ * - Renders a 1080x1080 Bangla Photocard PNG with category badge & theme
  * - Uploads image to Supabase Storage and inserts into posts + post_attachments
  */
 import crypto from "node:crypto";
@@ -18,18 +19,63 @@ const DRY_RUN = process.argv.includes("--dry-run");
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-const NEWS_BOT_USER_ID = process.env.NEWS_BOT_USER_ID || "";
+const FALLBACK_BOT_USER_ID = process.env.NEWS_BOT_USER_ID || "";
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 const DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY || "";
-const BRAND_NAME = process.env.NEWS_BOT_BRAND || "AYBA NEWS";
 const STORAGE_BUCKET = "news-bot-media";
 
-// Google News Bangla RSS feeds (Bangladesh & general Bangla)
-const RSS_FEEDS = [
-  "https://news.google.com/rss?hl=bn&gl=BD&ceid=BD:bn",
-  "https://news.google.com/rss/search?q=" +
-    encodeURIComponent("বাংলাদেশ OR ভারত when:1d") +
-    "&hl=bn&gl=BD&ceid=BD:bn",
+function gnSearch(query) {
+  return (
+    "https://news.google.com/rss/search?q=" +
+    encodeURIComponent(query) +
+    "&hl=bn&gl=BD&ceid=BD:bn"
+  );
+}
+
+const BOT_PROFILES = [
+  {
+    key: "protidin_khobor",
+    userId: "c1c8526e-a9d1-40cf-a1ed-a5e4fa9a206e",
+    brandName: "প্রতিদিন খবর",
+    badgeText: "তাজা খবর",
+    themeIndex: 0,
+    feeds: [
+      "https://news.google.com/rss?hl=bn&gl=BD&ceid=BD:bn",
+      gnSearch("বাংলাদেশ OR ভারত when:1d"),
+    ],
+  },
+  {
+    key: "khelar_duniya",
+    userId: "8ce86e09-5321-4939-a24d-f03e3775a735",
+    brandName: "খেলার দুনিয়া",
+    badgeText: "খেলার খবর",
+    themeIndex: 1,
+    feeds: [gnSearch("ক্রিকেট OR ফুটবল OR খেলা when:2d")],
+  },
+  {
+    key: "tech_bangla",
+    userId: "a4f18614-2b5a-458c-8647-cc5be2aef92d",
+    brandName: "টেক বাংলা",
+    badgeText: "টেক আপডেট",
+    themeIndex: 3,
+    feeds: [gnSearch("প্রযুক্তি OR এআই OR স্মার্টফোন OR টেক when:3d")],
+  },
+  {
+    key: "binodon_barta",
+    userId: "c8876863-881e-4487-ab52-ad6e3e1a2f71",
+    brandName: "বিনোদন বার্তা",
+    badgeText: "বিনোদন",
+    themeIndex: 4,
+    feeds: [gnSearch("বিনোদন OR সিনেমা OR নাটক OR সংগীত when:3d")],
+  },
+  {
+    key: "business_bd",
+    userId: "8a8ea72f-a706-4559-9f8a-c11bdd10f287",
+    brandName: "ব্যবসা ও বাজার",
+    badgeText: "অর্থনীতি",
+    themeIndex: 2,
+    feeds: [gnSearch("অর্থনীতি OR ব্যবসা OR শেয়ার বাজার OR ব্যাংক when:3d")],
+  },
 ];
 
 // Exclude social-only/non-newspaper links
@@ -71,7 +117,9 @@ function cleanHeadline(rawTitle, sourceName) {
 }
 
 function extractRelatedBullets(descriptionHtml, mainTitle) {
-  const matches = [...String(descriptionHtml || "").matchAll(/<a[^>]*>(.*?)<\/a>/gi)];
+  const matches = [
+    ...String(descriptionHtml || "").matchAll(/<a[^>]*>(.*?)<\/a>/gi),
+  ];
   const lines = [];
   for (const m of matches) {
     const text = decodeHtmlEntities(m[1]);
@@ -83,7 +131,7 @@ function extractRelatedBullets(descriptionHtml, mainTitle) {
   return lines;
 }
 
-async function fetchRssItems() {
+async function fetchRssItems(feedUrls) {
   const parser = new XMLParser({
     ignoreAttributes: false,
     attributeNamePrefix: "@_",
@@ -91,7 +139,7 @@ async function fetchRssItems() {
   });
   const allItems = [];
 
-  for (const url of RSS_FEEDS) {
+  for (const url of feedUrls) {
     try {
       const res = await fetch(url, {
         headers: { "User-Agent": "AybaNewsBot/1.0" },
@@ -135,7 +183,6 @@ async function fetchRssItems() {
     }
   }
 
-  // Deduplicate within batch and sort newest first
   const seen = new Set();
   const unique = [];
   for (const item of allItems.sort((a, b) => b.pubMs - a.pubMs)) {
@@ -147,8 +194,8 @@ async function fetchRssItems() {
   return unique;
 }
 
-async function generateFreeAiSummary(item) {
-  const prompt = `নিচের বাংলা সংবাদের শিরোনাম ও তথ্য পড়ে সোশ্যাল মিডিয়ার জন্য ২ থেকে ৩ লাইনের একটি সহজ, নির্ভুল ও আকর্ষণীয় বাংলা পোস্ট লিখুন। নতুন কোনো তথ্য বানাবেন না। শুধু বাংলায় লিখুন, কোনো হ্যাশট্যাগ বা ভূমিকা দেবেন না।
+async function generateFreeAiSummary(item, categoryLabel) {
+  const prompt = `আপনি "${categoryLabel}" পেজের সম্পাদক। নিচের বাংলা সংবাদের শিরোনাম ও তথ্য পড়ে সোশ্যাল মিডিয়ার জন্য ২ থেকে ৩ লাইনের একটি সহজ, নির্ভুল ও আকর্ষণীয় বাংলা পোস্ট লিখুন। নতুন কোনো তথ্য বানাবেন না। শুধু বাংলায় লিখুন, কোনো হ্যাশট্যাগ বা ভূমিকা দেবেন না।
 
 মূল শিরোনাম: ${item.headline}
 অন্যান্য সূত্রের শিরোনাম: ${item.related.join(" | ") || "নেই"}
@@ -173,7 +220,7 @@ async function generateFreeAiSummary(item) {
         if (text && text.length > 20) return text;
       }
     } catch (e) {
-      console.warn("Gemini summary failed, using free template:", e.message);
+      console.warn("Gemini summary failed, using fallback:", e.message);
     }
   }
 
@@ -198,20 +245,19 @@ async function generateFreeAiSummary(item) {
         if (text && text.length > 20) return text;
       }
     } catch (e) {
-      console.warn("DeepSeek summary failed, using free template:", e.message);
+      console.warn("DeepSeek summary failed, using fallback:", e.message);
     }
   }
 
   return null;
 }
 
-async function buildCaption(item) {
-  const aiSummary = await generateFreeAiSummary(item);
+async function buildCaption(item, bot) {
+  const aiSummary = await generateFreeAiSummary(item, bot.brandName);
   if (aiSummary) {
     return `${aiSummary}\n\n📰 সূত্র: ${item.sourceName}`;
   }
 
-  // 100% free rule-based caption
   const parts = [`📰 ${item.headline}`];
   if (item.related.length > 0) {
     parts.push("", ...item.related.map((r) => `• ${r}`));
@@ -242,40 +288,47 @@ async function cleanupExpiredPosts(supabase) {
   console.log(`Cleaned up ${data?.length ?? 0} expired bot news posts (24h+).`);
 }
 
-async function run() {
-  console.log("Fetching latest Bangla news from Google News RSS...");
-  const items = await fetchRssItems();
-  console.log(`Fetched ${items.length} unique news items.`);
+function getRotatedBotOrder() {
+  const slot = Math.floor(Date.now() / (20 * 60 * 1000));
+  const startIdx = slot % BOT_PROFILES.length;
+  return [
+    ...BOT_PROFILES.slice(startIdx),
+    ...BOT_PROFILES.slice(0, startIdx),
+  ];
+}
 
-  if (items.length === 0) {
-    console.log("No news items found. Exiting.");
-    return;
-  }
+async function run() {
+  const orderedBots = getRotatedBotOrder();
 
   if (DRY_RUN) {
+    const bot = orderedBots[0];
+    console.log(`Dry-run for bot: ${bot.brandName} (${bot.badgeText})`);
+    const items = await fetchRssItems(bot.feeds);
+    console.log(`Fetched ${items.length} unique news items.`);
+    if (items.length === 0) return;
+
     const sample = items[0];
-    const caption = await buildCaption(sample);
-    console.log("\n--- DRY RUN SAMPLE ---");
+    const caption = await buildCaption(sample, bot);
     console.log("Headline:", sample.headline);
-    console.log("Source:", sample.sourceName);
-    console.log("PubDate:", sample.pubDate);
     console.log("Caption:\n" + caption);
 
     const png = await renderPhotocardPng({
       headline: sample.headline,
       sourceName: sample.sourceName,
       pubDate: sample.pubDate,
-      brandName: BRAND_NAME,
+      brandName: bot.brandName,
+      badgeText: bot.badgeText,
+      themeIndex: bot.themeIndex,
     });
     const outPath = path.resolve("dry-run-photocard.png");
     await fs.writeFile(outPath, png);
-    console.log(`\nSaved dry-run photocard to: ${outPath} (${png.length} bytes)`);
+    console.log(`Saved dry-run photocard to: ${outPath} (${png.length} bytes)`);
     return;
   }
 
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !NEWS_BOT_USER_ID) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     throw new Error(
-      "Missing required env vars: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, NEWS_BOT_USER_ID"
+      "Missing required env vars: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY"
     );
   }
 
@@ -284,38 +337,58 @@ async function run() {
   // 1. Auto-delete bot posts older than 24 hours
   await cleanupExpiredPosts(supabase);
 
-  // 2. Find the newest news item that hasn't been posted yet
-  const hashes = items.slice(0, 30).map((i) => i.sourceHash);
-  const { data: existingRows, error: checkErr } = await supabase
-    .from("news_bot_posts")
-    .select("source_hash")
-    .in("source_hash", hashes);
+  // 2. Pick the rotated bot and find an unposted news item
+  let chosenBot = null;
+  let targetItem = null;
 
-  if (checkErr) throw checkErr;
+  for (const bot of orderedBots) {
+    console.log(`Checking RSS for [${bot.brandName}]...`);
+    const items = await fetchRssItems(bot.feeds);
+    if (items.length === 0) continue;
 
-  const existingSet = new Set((existingRows || []).map((r) => r.source_hash));
-  const target = items.find((i) => !existingSet.has(i.sourceHash));
+    const hashes = items.slice(0, 30).map((i) => i.sourceHash);
+    const { data: existingRows, error: checkErr } = await supabase
+      .from("news_bot_posts")
+      .select("source_hash")
+      .in("source_hash", hashes);
 
-  if (!target) {
-    console.log("All latest news items have already been posted. Nothing new.");
+    if (checkErr) throw checkErr;
+
+    const existingSet = new Set((existingRows || []).map((r) => r.source_hash));
+    const unposted = items.find((i) => !existingSet.has(i.sourceHash));
+
+    if (unposted) {
+      chosenBot = bot;
+      targetItem = unposted;
+      break;
+    }
+  }
+
+  if (!chosenBot || !targetItem) {
+    console.log("All latest news items across all bots are already posted.");
     return;
   }
 
-  console.log(`Selected news: "${target.headline}" (${target.sourceName})`);
+  const creatorId = chosenBot.userId || FALLBACK_BOT_USER_ID;
+  console.log(
+    `Selected [${chosenBot.brandName}]: "${targetItem.headline}" (${targetItem.sourceName})`
+  );
 
   // 3. Render Photocard PNG & build caption
   const [pngBuffer, caption] = await Promise.all([
     renderPhotocardPng({
-      headline: target.headline,
-      sourceName: target.sourceName,
-      pubDate: target.pubDate,
-      brandName: BRAND_NAME,
+      headline: targetItem.headline,
+      sourceName: targetItem.sourceName,
+      pubDate: targetItem.pubDate,
+      brandName: chosenBot.brandName,
+      badgeText: chosenBot.badgeText,
+      themeIndex: chosenBot.themeIndex,
     }),
-    buildCaption(target),
+    buildCaption(targetItem, chosenBot),
   ]);
 
   // 4. Upload PNG to Supabase Storage
-  const storagePath = `photocards/${Date.now()}_${crypto.randomUUID().slice(0, 8)}.png`;
+  const storagePath = `photocards/${chosenBot.key}_${Date.now()}_${crypto.randomUUID().slice(0, 8)}.png`;
   const { error: uploadErr } = await supabase.storage
     .from(STORAGE_BUCKET)
     .upload(storagePath, pngBuffer, {
@@ -330,11 +403,11 @@ async function run() {
     .getPublicUrl(storagePath);
   const mediaUrl = publicUrlData.publicUrl;
 
-  // 5. Insert into posts table (identical to a normal user IMAGE post)
+  // 5. Insert into posts table
   const { data: postRow, error: postErr } = await supabase
     .from("posts")
     .insert({
-      creator_id: NEWS_BOT_USER_ID,
+      creator_id: creatorId,
       content: caption,
       post_type: "IMAGE",
       visibility: "PUBLIC",
@@ -363,10 +436,10 @@ async function run() {
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const { error: trackErr } = await supabase.from("news_bot_posts").insert({
     post_id: postRow.id,
-    source_hash: target.sourceHash,
-    source_name: target.sourceName,
-    source_url: target.link,
-    title: target.headline,
+    source_hash: targetItem.sourceHash,
+    source_name: targetItem.sourceName,
+    source_url: targetItem.link,
+    title: targetItem.headline,
     storage_path: storagePath,
     expires_at: expiresAt,
   });
@@ -374,7 +447,7 @@ async function run() {
   if (trackErr) throw trackErr;
 
   console.log(
-    `Posted successfully! post_id=${postRow.id}, expires_at=${expiresAt}`
+    `Posted successfully by [${chosenBot.brandName}]! post_id=${postRow.id}, expires_at=${expiresAt}`
   );
 }
 
