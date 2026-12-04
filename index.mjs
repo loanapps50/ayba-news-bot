@@ -136,6 +136,33 @@ const BOT_PROFILES = [
     photoQueries: ["stock market finance chart", "city business skyscrapers", "money currency bank"],
     feeds: [gnSearch("অর্থনীতি OR ব্যবসা OR শেয়ার বাজার OR ব্যাংক when:3d")],
   },
+  {
+    key: "ayba_poll",
+    mode: "poll",
+    userId: "9b1bdcdb-fdd3-4591-969a-4d0c3b68a5a1",
+    brandName: "আয়বা পোল",
+    badgeText: "ভোট দিন",
+    themeIndex: 0,
+  },
+];
+
+const FUN_POLL_FALLBACKS = [
+  {
+    question: "সকালের নাশতায় আপনার সবচেয়ে প্রিয় খাবার কোনটি?",
+    options: ["পরোটা ও ডিম", "খিচুড়ি ও ভর্তা", "রুটি ও সবজি", "চা ও বিস্কুট"],
+  },
+  {
+    question: "অবসর সময়ে কোনটা করতে বেশি ভালো লাগে?",
+    options: ["সিনেমা বা নাটক দেখা", "ক্রিকেট/ফুটবল খেলা", "বই পড়া বা গান শোনা", "বন্ধুদের সাথে আড্ডা"],
+  },
+  {
+    question: "আপনার মতে কোনটি সবচেয়ে বেশি প্রয়োজনীয়?",
+    options: ["ভালো ঘুম", "স্বাস্থ্যকর খাবার", "নিয়মিত ব্যায়াম", "মানসিক শান্তি"],
+  },
+  {
+    question: "গরমের দিনে আপনার প্রিয় পানীয় কোনটি?",
+    options: ["লেবুর শরবত", "ডাবের পানি", "ঠান্ডা চা/কফি", "লাচ্ছি বা ম্যাঙ্গো জুস"],
+  },
 ];
 
 const BLOCKED_SOURCES = new Set([
@@ -468,6 +495,61 @@ async function prepareIslamicContent(bot, supabase) {
   };
 }
 
+async function preparePollContent(bot, supabase) {
+  let pollData = null;
+  const aiRaw = await callLlmText(
+    `বাংলায় সোশ্যাল মিডিয়ার ইউজারদের জন্য ১টি মজার, সাধারণ ও আকর্ষণীয় ভোট/পোল প্রশ্ন এবং ৩ থেকে ৪টি সংক্ষিপ্ত অপশন তৈরি করুন।
+শুধুমাত্র নিচের JSON ফরম্যাটে উত্তর দিন, কোনো অতিরিক্ত লেখা বা markdown দেবেন না:
+{"question":"...","options":["...","...","..."]}`,
+    240
+  );
+
+  if (aiRaw) {
+    try {
+      const cleaned = aiRaw.replace(/```json|```/g, "").trim();
+      const parsed = JSON.parse(cleaned);
+      if (
+        typeof parsed?.question === "string" &&
+        Array.isArray(parsed?.options) &&
+        parsed.options.length >= 2
+      ) {
+        pollData = {
+          question: parsed.question.trim(),
+          options: parsed.options.slice(0, 4).map((o) => String(o).trim()).filter(Boolean),
+        };
+      }
+    } catch {
+      // fallback below
+    }
+  }
+
+  if (!pollData || pollData.options.length < 2) {
+    pollData =
+      FUN_POLL_FALLBACKS[Math.floor(Math.random() * FUN_POLL_FALLBACKS.length)];
+  }
+
+  const sourceHash = sha256(`poll_${pollData.question.toLowerCase()}`);
+  if (supabase) {
+    const { data: existing } = await supabase
+      .from("news_bot_posts")
+      .select("source_hash")
+      .eq("source_hash", sourceHash)
+      .maybeSingle();
+    if (existing) return null;
+  }
+
+  return {
+    isPollOnly: true,
+    title: pollData.question,
+    sourceName: "আয়বা পোল",
+    sourceUrl: "https://ayba.app",
+    sourceHash,
+    caption: "📊 আপনার মতামত দিন নিচের অপশনে ট্যাপ করে!",
+    pollQuestion: pollData.question,
+    pollOptions: pollData.options,
+  };
+}
+
 async function prepareNewsContent(bot, supabase) {
   const items = await fetchRssItems(bot.feeds);
   if (items.length === 0) return null;
@@ -579,6 +661,8 @@ async function run() {
         ? await prepareHealthContent(bot, null)
         : bot.mode === "islamic"
         ? await prepareIslamicContent(bot, null)
+        : bot.mode === "poll"
+        ? await preparePollContent(bot, null)
         : await prepareNewsContent(bot, null);
 
     if (!content) {
@@ -587,6 +671,10 @@ async function run() {
     }
     console.log("Title:", content.title);
     console.log("Caption:\n" + content.caption);
+    if (content.isPollOnly) {
+      console.log("Poll Options:", content.pollOptions);
+      return;
+    }
     const outPath = path.resolve(`dry-run-${bot.key}.${content.ext}`);
     await fs.writeFile(outPath, content.buffer);
     console.log(`Saved: ${outPath} (${content.buffer.length} bytes)`);
@@ -614,6 +702,8 @@ async function run() {
       prepared = await prepareHealthContent(bot, supabase);
     } else if (bot.mode === "islamic") {
       prepared = await prepareIslamicContent(bot, supabase);
+    } else if (bot.mode === "poll") {
+      prepared = await preparePollContent(bot, supabase);
     } else {
       prepared = await prepareNewsContent(bot, supabase);
     }
@@ -630,24 +720,29 @@ async function run() {
 
   console.log(`Posting as [${chosenBot.brandName}]: "${prepared.title}"`);
 
-  // 3. Upload image to Supabase Storage
-  const storagePath = `photocards/${chosenBot.key}_${Date.now()}_${crypto
-    .randomUUID()
-    .slice(0, 8)}.${prepared.ext}`;
+  let storagePath = null;
+  let mediaUrl = null;
 
-  const { error: uploadErr } = await supabase.storage
-    .from(STORAGE_BUCKET)
-    .upload(storagePath, prepared.buffer, {
-      contentType: prepared.contentType,
-      upsert: false,
-    });
+  if (!prepared.isPollOnly) {
+    // 3. Upload image to Supabase Storage
+    storagePath = `photocards/${chosenBot.key}_${Date.now()}_${crypto
+      .randomUUID()
+      .slice(0, 8)}.${prepared.ext}`;
 
-  if (uploadErr) throw uploadErr;
+    const { error: uploadErr } = await supabase.storage
+      .from(STORAGE_BUCKET)
+      .upload(storagePath, prepared.buffer, {
+        contentType: prepared.contentType,
+        upsert: false,
+      });
 
-  const { data: publicUrlData } = supabase.storage
-    .from(STORAGE_BUCKET)
-    .getPublicUrl(storagePath);
-  const mediaUrl = publicUrlData.publicUrl;
+    if (uploadErr) throw uploadErr;
+
+    const { data: publicUrlData } = supabase.storage
+      .from(STORAGE_BUCKET)
+      .getPublicUrl(storagePath);
+    mediaUrl = publicUrlData.publicUrl;
+  }
 
   // 4. Insert into posts table
   const { data: postRow, error: postErr } = await supabase
@@ -655,7 +750,7 @@ async function run() {
     .insert({
       creator_id: chosenBot.userId,
       content: prepared.caption,
-      post_type: "IMAGE",
+      post_type: prepared.isPollOnly ? "TEXT" : "IMAGE",
       visibility: "PUBLIC",
     })
     .select("id")
@@ -663,20 +758,42 @@ async function run() {
 
   if (postErr) throw postErr;
 
-  // 5. Insert into post_attachments table
-  const { error: attachErr } = await supabase
-    .from("post_attachments")
-    .insert({
-      post_id: postRow.id,
-      media_type: "IMAGE",
-      media_url: mediaUrl,
-      thumbnail_url: mediaUrl,
-      aspect_ratio: 1.0,
-      processing_status: "COMPLETED",
-      display_order: 1,
-    });
+  // 5. Insert attachment or poll
+  if (prepared.isPollOnly) {
+    const { data: pollRow, error: pollErr } = await supabase
+      .from("post_polls")
+      .insert({
+        post_id: postRow.id,
+        question: prepared.pollQuestion,
+      })
+      .select("id")
+      .single();
+    if (pollErr) throw pollErr;
 
-  if (attachErr) throw attachErr;
+    const optRows = prepared.pollOptions.map((optText, idx) => ({
+      poll_id: pollRow.id,
+      option_text: optText,
+      display_order: idx + 1,
+    }));
+    const { error: optErr } = await supabase
+      .from("post_poll_options")
+      .insert(optRows);
+    if (optErr) throw optErr;
+  } else {
+    const { error: attachErr } = await supabase
+      .from("post_attachments")
+      .insert({
+        post_id: postRow.id,
+        media_type: "IMAGE",
+        media_url: mediaUrl,
+        thumbnail_url: mediaUrl,
+        aspect_ratio: 1.0,
+        processing_status: "COMPLETED",
+        display_order: 1,
+      });
+
+    if (attachErr) throw attachErr;
+  }
 
   // 6. Record in news_bot_posts for deduplication & 24-hour auto-delete
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
