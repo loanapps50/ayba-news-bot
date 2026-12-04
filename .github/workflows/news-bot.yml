@@ -30,9 +30,8 @@ jobs:
 
       - name: Install Playwright Chromium & Bengali fonts
         run: |
-          npx playwright install chromium
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-noto-core fonts-lohit-bengali
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y -qq fonts-noto-core fonts-beng || true
 
       - name: Run News Bot (Cleanup 24h+ & Post Latest News)
         env:
