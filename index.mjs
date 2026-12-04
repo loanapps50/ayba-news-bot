@@ -1,12 +1,14 @@
 /**
- * Automated Multi-Bot Bangla News Poster
- * - Cleans up expired bot news posts (older than 24h) + storage images
- * - Rotates across 5 themed bot accounts (News, Sports, Tech, Entertainment, Business)
- * - Fetches latest Bangla news from Google News RSS per category
- * - Deduplicates against news_bot_posts
- * - Generates a clean Bangla caption (DeepSeek/Gemini or free template fallback)
- * - Renders a 1080x1080 Bangla Photocard PNG with category badge & theme
- * - Uploads image to Supabase Storage and inserts into posts + post_attachments
+ * Automated Multi-Bot Bangla Content Poster (7 Themed Bots)
+ * - Cleans up expired bot posts (older than 24h) + storage images
+ * - Rotates across 7 bots:
+ *   1. প্রতিদিন খবর (News)
+ *   2. খেলার দুনিয়া (Sports)
+ *   3. স্বাস্থ্য কথা (Health & Nutrition with real CC0 photos)
+ *   4. টেক বাংলা (Tech & AI)
+ *   5. ইসলামিক বার্তা (Short 100-200 char Bangla Quran verses)
+ *   6. বিনোদন বার্তা (Entertainment)
+ *   7. ব্যবসা ও বাজার (Business & Economy)
  */
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -19,7 +21,6 @@ const DRY_RUN = process.argv.includes("--dry-run");
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-const FALLBACK_BOT_USER_ID = process.env.NEWS_BOT_USER_ID || "";
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 const DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY || "";
 const STORAGE_BUCKET = "news-bot-media";
@@ -32,9 +33,43 @@ function gnSearch(query) {
   );
 }
 
+const HEALTH_TOPICS = [
+  {
+    en: "fresh fruits vegetables healthy salad",
+    bnTitle: "প্রতিদিনের খাবারে রঙিন শাকসবজি ও ফল রাখুন",
+    fallbackTip: "প্রতিদিন খাবারে সবুজ শাকসবজি ও তাজা ফল রাখুন। অতিরিক্ত ভাজাপোড়া ও প্রক্রিয়াজাত খাবার এড়িয়ে চললে শরীর সুস্থ ও সতেজ থাকে।",
+  },
+  {
+    en: "drinking clean water glass healthy",
+    bnTitle: "সঠিক নিয়মে পর্যাপ্ত পানি পান করুন",
+    fallbackTip: "দিনে অন্তত ৮ থেকে ১০ গ্লাস বিশুদ্ধ পানি পান করুন। কোমল পানীয় ও অতিরিক্ত চিনিযুক্ত জুস এড়িয়ে চলুন।",
+  },
+  {
+    en: "healthy breakfast oats egg fruit",
+    bnTitle: "সকালের নাশতায় পুষ্টিকর খাবার বেছে নিন",
+    fallbackTip: "সকালে ওটস, ডিম বা ফল খেলে সারাদিন শক্তি থাকে। খালি পেটে অতিরিক্ত তেল-মসলাযুক্ত খাবার খাওয়া উচিত নয়।",
+  },
+  {
+    en: "green tea almonds healthy nuts",
+    bnTitle: "রক্তচাপ ও হার্ট ভালো রাখতে বাদাম ও গ্রিন টি",
+    fallbackTip: "রোজ এক মুঠো কাঠবাদাম বা আখরোট এবং চিনি ছাড়া গ্রিন টি হার্টের জন্য উপকারী। অতিরিক্ত লবণ ও ফাস্টফুড এড়িয়ে চলুন।",
+  },
+  {
+    en: "garlic ginger lemon honey natural",
+    bnTitle: "রোগ প্রতিরোধ ক্ষমতা বাড়াতে প্রাকৃতিক খাবার",
+    fallbackTip: "আদা, রসুন, লেবু ও হলুদ শরীরের রোগ প্রতিরোধ ক্ষমতা বাড়ায়। রাতে খুব ভারী ও দেরিতে খাবার খাওয়া থেকে বিরত থাকুন।",
+  },
+  {
+    en: "grilled fish salmon healthy meal",
+    bnTitle: "প্রোটিন ও ওমেগা-৩ পেতে মাছ খান",
+    fallbackTip: "সপ্তাহে অন্তত ২–৩ দিন মাছ খাওয়া স্বাস্থ্যের জন্য ভালো। লাল মাংস ও অতিরিক্ত চর্বিযুক্ত খাবার পরিমিত পরিমাণে খান।",
+  },
+];
+
 const BOT_PROFILES = [
   {
     key: "protidin_khobor",
+    mode: "news",
     userId: "c1c8526e-a9d1-40cf-a1ed-a5e4fa9a206e",
     brandName: "প্রতিদিন খবর",
     badgeText: "তাজা খবর",
@@ -46,6 +81,7 @@ const BOT_PROFILES = [
   },
   {
     key: "khelar_duniya",
+    mode: "news",
     userId: "8ce86e09-5321-4939-a24d-f03e3775a735",
     brandName: "খেলার দুনিয়া",
     badgeText: "খেলার খবর",
@@ -53,7 +89,16 @@ const BOT_PROFILES = [
     feeds: [gnSearch("ক্রিকেট OR ফুটবল OR খেলা when:2d")],
   },
   {
+    key: "sastho_kotha",
+    mode: "health",
+    userId: "44a618bf-7a85-48f3-a168-976a0823281b",
+    brandName: "স্বাস্থ্য কথা",
+    badgeText: "স্বাস্থ্য ও পুষ্টি",
+    themeIndex: 1,
+  },
+  {
     key: "tech_bangla",
+    mode: "news",
     userId: "a4f18614-2b5a-458c-8647-cc5be2aef92d",
     brandName: "টেক বাংলা",
     badgeText: "টেক আপডেট",
@@ -61,7 +106,16 @@ const BOT_PROFILES = [
     feeds: [gnSearch("প্রযুক্তি OR এআই OR স্মার্টফোন OR টেক when:3d")],
   },
   {
+    key: "islamic_barta",
+    mode: "islamic",
+    userId: "2f8c99a2-0ecf-4c92-89e5-0ae64a888e44",
+    brandName: "ইসলামিক বার্তা",
+    badgeText: "কুরআনের বাণী",
+    themeIndex: 1,
+  },
+  {
     key: "binodon_barta",
+    mode: "news",
     userId: "c8876863-881e-4487-ab52-ad6e3e1a2f71",
     brandName: "বিনোদন বার্তা",
     badgeText: "বিনোদন",
@@ -70,6 +124,7 @@ const BOT_PROFILES = [
   },
   {
     key: "business_bd",
+    mode: "news",
     userId: "8a8ea72f-a706-4559-9f8a-c11bdd10f287",
     brandName: "ব্যবসা ও বাজার",
     badgeText: "অর্থনীতি",
@@ -78,7 +133,6 @@ const BOT_PROFILES = [
   },
 ];
 
-// Exclude social-only/non-newspaper links
 const BLOCKED_SOURCES = new Set([
   "Facebook",
   "YouTube",
@@ -131,6 +185,58 @@ function extractRelatedBullets(descriptionHtml, mainTitle) {
   return lines;
 }
 
+async function callLlmText(prompt, maxTokens = 240) {
+  if (DEEPSEEK_API_KEY) {
+    try {
+      const res = await fetch("https://api.deepseek.com/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${DEEPSEEK_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "deepseek-chat",
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0.4,
+          max_tokens: maxTokens,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (text && text.length > 15) return text;
+      }
+    } catch (e) {
+      console.warn("DeepSeek call failed:", e.message);
+    }
+  }
+
+  if (GEMINI_API_KEY) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.4, maxOutputTokens: maxTokens },
+          }),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (text && text.length > 15) return text;
+      }
+    } catch (e) {
+      console.warn("Gemini call failed:", e.message);
+    }
+  }
+
+  return null;
+}
+
 async function fetchRssItems(feedUrls) {
   const parser = new XMLParser({
     ignoreAttributes: false,
@@ -144,10 +250,7 @@ async function fetchRssItems(feedUrls) {
       const res = await fetch(url, {
         headers: { "User-Agent": "AybaNewsBot/1.0" },
       });
-      if (!res.ok) {
-        console.warn(`RSS fetch failed (${res.status}): ${url}`);
-        continue;
-      }
+      if (!res.ok) continue;
       const xmlText = await res.text();
       const parsed = parser.parse(xmlText);
       const items = parsed?.rss?.channel?.item;
@@ -166,7 +269,7 @@ async function fetchRssItems(feedUrls) {
 
         const pubMs = item.pubDate ? Date.parse(item.pubDate) : 0;
         const related = extractRelatedBullets(item.description, headline);
-        const normalizedKey = sha256(headline.toLowerCase());
+        const sourceHash = sha256(headline.toLowerCase());
 
         allItems.push({
           headline,
@@ -175,7 +278,7 @@ async function fetchRssItems(feedUrls) {
           pubDate: item.pubDate || new Date().toISOString(),
           pubMs: Number.isNaN(pubMs) ? 0 : pubMs,
           related,
-          sourceHash: normalizedKey,
+          sourceHash,
         });
       }
     } catch (err) {
@@ -194,76 +297,221 @@ async function fetchRssItems(feedUrls) {
   return unique;
 }
 
-async function generateFreeAiSummary(item, categoryLabel) {
-  const prompt = `আপনি "${categoryLabel}" পেজের সম্পাদক। নিচের বাংলা সংবাদের শিরোনাম ও তথ্য পড়ে সোশ্যাল মিডিয়ার জন্য ২ থেকে ৩ লাইনের একটি সহজ, নির্ভুল ও আকর্ষণীয় বাংলা পোস্ট লিখুন। নতুন কোনো তথ্য বানাবেন না। শুধু বাংলায় লিখুন, কোনো হ্যাশট্যাগ বা ভূমিকা দেবেন না।
+async function fetchFreeHealthPhoto(query) {
+  try {
+    const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(
+      query
+    )}&license=cc0,pdm&page_size=10`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": "AybaNewsBot/1.0" },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const results = (data?.results || []).filter((r) => r?.url);
+    if (results.length === 0) return null;
 
-মূল শিরোনাম: ${item.headline}
-অন্যান্য সূত্রের শিরোনাম: ${item.related.join(" | ") || "নেই"}
-সংবাদ মাধ্যম: ${item.sourceName}`;
+    const pick = results[Math.floor(Math.random() * results.length)];
+    const imgRes = await fetch(pick.url, {
+      headers: { "User-Agent": "AybaNewsBot/1.0" },
+    });
+    if (!imgRes.ok) return null;
 
-  if (GEMINI_API_KEY) {
+    const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+    if (!contentType.startsWith("image/")) return null;
+    const arrayBuf = await imgRes.arrayBuffer();
+    return {
+      buffer: Buffer.from(arrayBuf),
+      contentType,
+      ext: contentType.includes("png") ? "png" : "jpg",
+      sourceUrl: pick.url,
+    };
+  } catch (err) {
+    console.warn("Openverse photo fetch failed:", err.message);
+    return null;
+  }
+}
+
+async function fetchShortBanglaAyah() {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const ayahNum = Math.floor(Math.random() * 6236) + 1;
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.3, maxOutputTokens: 220 },
-          }),
-        }
+        `https://api.alquran.cloud/v1/ayah/${ayahNum}/bn.bengali`,
+        { headers: { "User-Agent": "AybaNewsBot/1.0" } }
       );
-      if (res.ok) {
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text && text.length > 20) return text;
+      if (!res.ok) continue;
+      const json = await res.json();
+      const text = String(json?.data?.text || "").trim();
+      const surahName = json?.data?.surah?.englishName || "Al-Quran";
+      const surahNum = json?.data?.surah?.number;
+      const numInSurah = json?.data?.numberInSurah;
+      if (text.length >= 45 && text.length <= 200) {
+        return {
+          text,
+          reference: `সূরা ${surahName} (${surahNum}:${numInSurah})`,
+          sourceHash: sha256(`quran_${surahNum}:${numInSurah}`),
+        };
       }
-    } catch (e) {
-      console.warn("Gemini summary failed, using fallback:", e.message);
+    } catch {
+      // retry next random ayah
     }
   }
-
-  if (DEEPSEEK_API_KEY) {
-    try {
-      const res = await fetch("https://api.deepseek.com/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${DEEPSEEK_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "deepseek-chat",
-          messages: [{ role: "user", content: prompt }],
-          temperature: 0.3,
-          max_tokens: 220,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const text = data?.choices?.[0]?.message?.content?.trim();
-        if (text && text.length > 20) return text;
-      }
-    } catch (e) {
-      console.warn("DeepSeek summary failed, using fallback:", e.message);
-    }
-  }
-
   return null;
 }
 
-async function buildCaption(item, bot) {
-  const aiSummary = await generateFreeAiSummary(item, bot.brandName);
-  if (aiSummary) {
-    return `${aiSummary}\n\n📰 সূত্র: ${item.sourceName}`;
+async function prepareHealthContent(bot, supabase) {
+  const today = new Date().toISOString().slice(0, 10);
+  const shuffled = [...HEALTH_TOPICS].sort(() => Math.random() - 0.5);
+
+  let chosenTopic = shuffled[0];
+  if (supabase) {
+    const hashes = shuffled.map((t) => sha256(`health_${today}_${t.en}`));
+    const { data: existing } = await supabase
+      .from("news_bot_posts")
+      .select("source_hash")
+      .in("source_hash", hashes);
+    const existingSet = new Set((existing || []).map((r) => r.source_hash));
+    const fresh = shuffled.find(
+      (t) => !existingSet.has(sha256(`health_${today}_${t.en}`))
+    );
+    if (!fresh) return null;
+    chosenTopic = fresh;
   }
 
-  const parts = [`📰 ${item.headline}`];
-  if (item.related.length > 0) {
-    parts.push("", ...item.related.map((r) => `• ${r}`));
+  const aiTip = await callLlmText(
+    `আপনি একজন বাংলা স্বাস্থ্য ও পুষ্টি পরামর্শদাতা। "${chosenTopic.bnTitle}" বিষয়ে ২–৩ লাইনের সহজ ও বাস্তবসম্মত বাংলা স্বাস্থ্য টিপস লিখুন—কী খাওয়া উচিত এবং কী এড়িয়ে চলা উচিত তা উল্লেখ করুন। কোনো ভূমিকা বা হ্যাশট্যাগ দেবেন না।`,
+    220
+  );
+
+  const caption = `${aiTip || chosenTopic.fallbackTip}\n\n🥗 স্বাস্থ্য সচেতনতা — ${bot.brandName}`;
+  const photo = await fetchFreeHealthPhoto(chosenTopic.en);
+
+  let buffer;
+  let contentType = "image/png";
+  let ext = "png";
+  let sourceUrl = "https://openverse.org";
+
+  if (photo) {
+    buffer = photo.buffer;
+    contentType = photo.contentType;
+    ext = photo.ext;
+    sourceUrl = photo.sourceUrl;
+  } else {
+    buffer = await renderPhotocardPng({
+      headline: chosenTopic.bnTitle,
+      sourceName: "স্বাস্থ্য ও পুষ্টি বার্তা",
+      pubDate: new Date().toISOString(),
+      brandName: bot.brandName,
+      badgeText: bot.badgeText,
+      themeIndex: bot.themeIndex,
+    });
   }
-  parts.push("", `সূত্র: ${item.sourceName}`);
-  return parts.join("\n");
+
+  return {
+    title: chosenTopic.bnTitle,
+    sourceName: "স্বাস্থ্য ও পুষ্টি",
+    sourceUrl,
+    sourceHash: sha256(`health_${today}_${chosenTopic.en}`),
+    caption,
+    buffer,
+    contentType,
+    ext,
+  };
+}
+
+async function prepareIslamicContent(bot, supabase) {
+  const ayah = await fetchShortBanglaAyah();
+  if (!ayah) return null;
+
+  if (supabase) {
+    const { data: existing } = await supabase
+      .from("news_bot_posts")
+      .select("source_hash")
+      .eq("source_hash", ayah.sourceHash)
+      .maybeSingle();
+    if (existing) return null;
+  }
+
+  const caption = `🕌 ${ayah.text}\n\n📖 ${ayah.reference}`;
+  const buffer = await renderPhotocardPng({
+    headline: ayah.text,
+    sourceName: ayah.reference,
+    pubDate: new Date().toISOString(),
+    brandName: bot.brandName,
+    badgeText: bot.badgeText,
+    themeIndex: bot.themeIndex,
+  });
+
+  return {
+    title: ayah.text,
+    sourceName: ayah.reference,
+    sourceUrl: "https://alquran.cloud",
+    sourceHash: ayah.sourceHash,
+    caption,
+    buffer,
+    contentType: "image/png",
+    ext: "png",
+  };
+}
+
+async function prepareNewsContent(bot, supabase) {
+  const items = await fetchRssItems(bot.feeds);
+  if (items.length === 0) return null;
+
+  let target = items[0];
+  if (supabase) {
+    const hashes = items.slice(0, 30).map((i) => i.sourceHash);
+    const { data: existingRows, error: checkErr } = await supabase
+      .from("news_bot_posts")
+      .select("source_hash")
+      .in("source_hash", hashes);
+    if (checkErr) throw checkErr;
+
+    const existingSet = new Set((existingRows || []).map((r) => r.source_hash));
+    target = items.find((i) => !existingSet.has(i.sourceHash));
+    if (!target) return null;
+  }
+
+  const aiSummary = await callLlmText(
+    `আপনি "${bot.brandName}" পেজের সম্পাদক। নিচের বাংলা সংবাদের শিরোনাম ও তথ্য পড়ে সোশ্যাল মিডিয়ার জন্য ২ থেকে ৩ লাইনের একটি সহজ, নির্ভুল ও আকর্ষণীয় বাংলা পোস্ট লিখুন। নতুন কোনো তথ্য বানাবেন না। শুধু বাংলায় লিখুন, কোনো হ্যাশট্যাগ বা ভূমিকা দেবেন না।
+
+মূল শিরোনাম: ${target.headline}
+অন্যান্য সূত্রের শিরোনাম: ${target.related.join(" | ") || "নেই"}
+সংবাদ মাধ্যম: ${target.sourceName}`,
+    220
+  );
+
+  let caption;
+  if (aiSummary) {
+    caption = `${aiSummary}\n\n📰 সূত্র: ${target.sourceName}`;
+  } else {
+    const parts = [`📰 ${target.headline}`];
+    if (target.related.length > 0) {
+      parts.push("", ...target.related.map((r) => `• ${r}`));
+    }
+    parts.push("", `সূত্র: ${target.sourceName}`);
+    caption = parts.join("\n");
+  }
+
+  const buffer = await renderPhotocardPng({
+    headline: target.headline,
+    sourceName: target.sourceName,
+    pubDate: target.pubDate,
+    brandName: bot.brandName,
+    badgeText: bot.badgeText,
+    themeIndex: bot.themeIndex,
+  });
+
+  return {
+    title: target.headline,
+    sourceName: target.sourceName,
+    sourceUrl: target.link,
+    sourceHash: target.sourceHash,
+    caption,
+    buffer,
+    contentType: "image/png",
+    ext: "png",
+  };
 }
 
 async function cleanupExpiredPosts(supabase) {
@@ -285,7 +533,7 @@ async function cleanupExpiredPosts(supabase) {
       console.warn("Storage cleanup warning:", storageErr.message);
     }
   }
-  console.log(`Cleaned up ${data?.length ?? 0} expired bot news posts (24h+).`);
+  console.log(`Cleaned up ${data?.length ?? 0} expired bot posts (24h+).`);
 }
 
 function getRotatedBotOrder() {
@@ -301,28 +549,28 @@ async function run() {
   const orderedBots = getRotatedBotOrder();
 
   if (DRY_RUN) {
-    const bot = orderedBots[0];
-    console.log(`Dry-run for bot: ${bot.brandName} (${bot.badgeText})`);
-    const items = await fetchRssItems(bot.feeds);
-    console.log(`Fetched ${items.length} unique news items.`);
-    if (items.length === 0) return;
+    const testKey = process.argv.find((a) => a.startsWith("--bot="))?.split("=")[1];
+    const bot =
+      (testKey && BOT_PROFILES.find((b) => b.key === testKey)) ||
+      orderedBots[0];
+    console.log(`Dry-run for [${bot.brandName}] (mode=${bot.mode})...`);
 
-    const sample = items[0];
-    const caption = await buildCaption(sample, bot);
-    console.log("Headline:", sample.headline);
-    console.log("Caption:\n" + caption);
+    const content =
+      bot.mode === "health"
+        ? await prepareHealthContent(bot, null)
+        : bot.mode === "islamic"
+        ? await prepareIslamicContent(bot, null)
+        : await prepareNewsContent(bot, null);
 
-    const png = await renderPhotocardPng({
-      headline: sample.headline,
-      sourceName: sample.sourceName,
-      pubDate: sample.pubDate,
-      brandName: bot.brandName,
-      badgeText: bot.badgeText,
-      themeIndex: bot.themeIndex,
-    });
-    const outPath = path.resolve("dry-run-photocard.png");
-    await fs.writeFile(outPath, png);
-    console.log(`Saved dry-run photocard to: ${outPath} (${png.length} bytes)`);
+    if (!content) {
+      console.log("No content generated.");
+      return;
+    }
+    console.log("Title:", content.title);
+    console.log("Caption:\n" + content.caption);
+    const outPath = path.resolve(`dry-run-${bot.key}.${content.ext}`);
+    await fs.writeFile(outPath, content.buffer);
+    console.log(`Saved: ${outPath} (${content.buffer.length} bytes)`);
     return;
   }
 
@@ -337,62 +585,41 @@ async function run() {
   // 1. Auto-delete bot posts older than 24 hours
   await cleanupExpiredPosts(supabase);
 
-  // 2. Pick the rotated bot and find an unposted news item
+  // 2. Pick rotated bot and prepare content
   let chosenBot = null;
-  let targetItem = null;
+  let prepared = null;
 
   for (const bot of orderedBots) {
-    console.log(`Checking RSS for [${bot.brandName}]...`);
-    const items = await fetchRssItems(bot.feeds);
-    if (items.length === 0) continue;
-
-    const hashes = items.slice(0, 30).map((i) => i.sourceHash);
-    const { data: existingRows, error: checkErr } = await supabase
-      .from("news_bot_posts")
-      .select("source_hash")
-      .in("source_hash", hashes);
-
-    if (checkErr) throw checkErr;
-
-    const existingSet = new Set((existingRows || []).map((r) => r.source_hash));
-    const unposted = items.find((i) => !existingSet.has(i.sourceHash));
-
-    if (unposted) {
+    console.log(`Trying [${bot.brandName}] (mode=${bot.mode})...`);
+    if (bot.mode === "health") {
+      prepared = await prepareHealthContent(bot, supabase);
+    } else if (bot.mode === "islamic") {
+      prepared = await prepareIslamicContent(bot, supabase);
+    } else {
+      prepared = await prepareNewsContent(bot, supabase);
+    }
+    if (prepared) {
       chosenBot = bot;
-      targetItem = unposted;
       break;
     }
   }
 
-  if (!chosenBot || !targetItem) {
-    console.log("All latest news items across all bots are already posted.");
+  if (!chosenBot || !prepared) {
+    console.log("Nothing new to post across all bots right now.");
     return;
   }
 
-  const creatorId = chosenBot.userId || FALLBACK_BOT_USER_ID;
-  console.log(
-    `Selected [${chosenBot.brandName}]: "${targetItem.headline}" (${targetItem.sourceName})`
-  );
+  console.log(`Posting as [${chosenBot.brandName}]: "${prepared.title}"`);
 
-  // 3. Render Photocard PNG & build caption
-  const [pngBuffer, caption] = await Promise.all([
-    renderPhotocardPng({
-      headline: targetItem.headline,
-      sourceName: targetItem.sourceName,
-      pubDate: targetItem.pubDate,
-      brandName: chosenBot.brandName,
-      badgeText: chosenBot.badgeText,
-      themeIndex: chosenBot.themeIndex,
-    }),
-    buildCaption(targetItem, chosenBot),
-  ]);
+  // 3. Upload image to Supabase Storage
+  const storagePath = `photocards/${chosenBot.key}_${Date.now()}_${crypto
+    .randomUUID()
+    .slice(0, 8)}.${prepared.ext}`;
 
-  // 4. Upload PNG to Supabase Storage
-  const storagePath = `photocards/${chosenBot.key}_${Date.now()}_${crypto.randomUUID().slice(0, 8)}.png`;
   const { error: uploadErr } = await supabase.storage
     .from(STORAGE_BUCKET)
-    .upload(storagePath, pngBuffer, {
-      contentType: "image/png",
+    .upload(storagePath, prepared.buffer, {
+      contentType: prepared.contentType,
       upsert: false,
     });
 
@@ -403,12 +630,12 @@ async function run() {
     .getPublicUrl(storagePath);
   const mediaUrl = publicUrlData.publicUrl;
 
-  // 5. Insert into posts table
+  // 4. Insert into posts table
   const { data: postRow, error: postErr } = await supabase
     .from("posts")
     .insert({
-      creator_id: creatorId,
-      content: caption,
+      creator_id: chosenBot.userId,
+      content: prepared.caption,
       post_type: "IMAGE",
       visibility: "PUBLIC",
     })
@@ -417,7 +644,7 @@ async function run() {
 
   if (postErr) throw postErr;
 
-  // 6. Insert into post_attachments table
+  // 5. Insert into post_attachments table
   const { error: attachErr } = await supabase
     .from("post_attachments")
     .insert({
@@ -432,14 +659,14 @@ async function run() {
 
   if (attachErr) throw attachErr;
 
-  // 7. Record in news_bot_posts for deduplication & 24-hour auto-delete
+  // 6. Record in news_bot_posts for deduplication & 24-hour auto-delete
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const { error: trackErr } = await supabase.from("news_bot_posts").insert({
     post_id: postRow.id,
-    source_hash: targetItem.sourceHash,
-    source_name: targetItem.sourceName,
-    source_url: targetItem.link,
-    title: targetItem.headline,
+    source_hash: prepared.sourceHash,
+    source_name: prepared.sourceName,
+    source_url: prepared.sourceUrl,
+    title: prepared.title,
     storage_path: storagePath,
     expires_at: expiresAt,
   });
